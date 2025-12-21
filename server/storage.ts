@@ -86,11 +86,13 @@ export class MemStorage implements IStorage {
   async deleteConversation(id: string): Promise<boolean> {
     const deleted = this.conversations.delete(id);
     if (deleted) {
-      for (const [msgId, msg] of this.messages.entries()) {
+      const entriesToDelete: string[] = [];
+      this.messages.forEach((msg, msgId) => {
         if (msg.conversationId === id) {
-          this.messages.delete(msgId);
+          entriesToDelete.push(msgId);
         }
-      }
+      });
+      entriesToDelete.forEach(msgId => this.messages.delete(msgId));
     }
     return deleted;
   }
