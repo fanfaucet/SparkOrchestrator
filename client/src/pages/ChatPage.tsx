@@ -1,83 +1,142 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
-import { Menu, PanelLeftClose, PanelLeft } from "lucide-react";
+import { PanelLeftClose, PanelLeft } from "lucide-react";
 import ChatMessage from "@/components/ChatMessage";
 import ChatInput from "@/components/ChatInput";
 import ConversationSidebar from "@/components/ConversationSidebar";
 import ModelSelector from "@/components/ModelSelector";
 import ThemeToggle from "@/components/ThemeToggle";
 import TypingIndicator from "@/components/TypingIndicator";
-
-interface Message {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  timestamp: string;
-}
+import { queryClient, apiRequest } from "@/lib/queryClient";
+import type { Conversation, Message } from "@shared/schema";
 
 export default function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [isTyping, setIsTyping] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: "1",
-      role: "assistant",
-      content: "Hello! I'm annabanAI, your intelligent AI assistant. How can I help you today?",
-      timestamp: "2:30 PM",
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const { data: conversations = [], isLoading: loadingConversations } = useQuery<Conversation[]>({
+    queryKey: ["/api/conversations"],
+  });
+
+  const { data: messages = [], isLoading: loadingMessages } = useQuery<Message[]>({
+    queryKey: ["/api/conversations", activeConversationId, "messages"],
+    enabled: !!activeConversationId,
+  });
+
+  const createConversation = useMutation({
+    mutationFn: async (title: string) => {
+      const res = await apiRequest("POST", "/api/conversations", { title });
+      return res.json();
     },
-  ]);
-  const [conversations] = useState([
-    { id: "1", title: "AI Ethics Discussion", timestamp: "2 hours ago" },
-    { id: "2", title: "Python Best Practices", timestamp: "Yesterday" },
-    { id: "3", title: "Machine Learning Basics", timestamp: "2 days ago" },
-  ]);
-  const [activeConversation, setActiveConversation] = useState("1");
+    onSuccess: (newConversation: Conversation) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      setActiveConversationId(newConversation.id);
+    },
+  });
+
+  const deleteConversation = useMutation({
+    mutationFn: async (id: string) => {
+      await apiRequest("DELETE", `/api/conversations/${id}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      if (conversations.length > 1) {
+        const remaining = conversations.filter(c => c.id !== activeConversationId);
+        if (remaining.length > 0) {
+          setActiveConversationId(remaining[0].id);
+        }
+      } else {
+        setActiveConversationId(null);
+      }
+    },
+  });
+
+  const sendMessage = useMutation({
+    mutationFn: async (content: string) => {
+      if (!activeConversationId) return;
+      const res = await apiRequest("POST", `/api/conversations/${activeConversationId}/messages`, {
+        role: "user",
+        content,
+      });
+      return res.json();
+    },
+    onMutate: () => {
+      setIsTyping(true);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations", activeConversationId, "messages"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      setIsTyping(false);
+    },
+    onError: () => {
+      setIsTyping(false);
+    },
+  });
+
+  useEffect(() => {
+    if (conversations.length > 0 && !activeConversationId) {
+      setActiveConversationId(conversations[0].id);
+    }
+  }, [conversations, activeConversationId]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, isTyping]);
+
+  const handleNewConversation = async () => {
+    createConversation.mutate("New Conversation");
+  };
 
   const handleSend = (content: string) => {
-    const userMessage: Message = {
-      id: Date.now().toString(),
-      role: "user",
-      content,
-      timestamp: new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }),
-    };
-    
-    setMessages((prev) => [...prev, userMessage]);
-    setIsTyping(true);
-    
-    setTimeout(() => {
-      const aiMessage: Message = {
-        id: (Date.now() + 1).toString(),
-        role: "assistant",
-        content: "I understand your question. This is a simulated response to demonstrate the chat interface. In a real implementation, this would be powered by an actual AI model.",
-        timestamp: new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }),
-      };
-      setMessages((prev) => [...prev, aiMessage]);
-      setIsTyping(false);
-    }, 2000);
+    if (!activeConversationId) {
+      createConversation.mutate("New Conversation");
+      return;
+    }
+    sendMessage.mutate(content);
   };
+
+  const formatTimestamp = (date: Date | string) => {
+    const d = new Date(date);
+    return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  };
+
+  const formatRelativeTime = (date: Date | string) => {
+    const d = new Date(date);
+    const now = new Date();
+    const diffMs = now.getTime() - d.getTime();
+    const diffMins = Math.floor(diffMs / 60000);
+    const diffHours = Math.floor(diffMs / 3600000);
+    const diffDays = Math.floor(diffMs / 86400000);
+
+    if (diffMins < 1) return "Just now";
+    if (diffMins < 60) return `${diffMins} min ago`;
+    if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? "s" : ""} ago`;
+    if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
+    return d.toLocaleDateString();
+  };
+
+  const sidebarConversations = conversations.map((conv) => ({
+    id: conv.id,
+    title: conv.title,
+    timestamp: formatRelativeTime(conv.updatedAt),
+  }));
 
   return (
     <div className="flex h-screen bg-background">
       {sidebarOpen && (
         <div className="w-80 shrink-0">
           <ConversationSidebar
-            conversations={conversations}
-            activeId={activeConversation}
-            onSelect={(id) => {
-              setActiveConversation(id);
-              console.log("Conversation selected:", id);
-            }}
-            onNew={() => {
-              setMessages([{
-                id: Date.now().toString(),
-                role: "assistant",
-                content: "Hello! I'm annabanAI, your intelligent AI assistant. How can I help you today?",
-                timestamp: new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }),
-              }]);
-              console.log("New conversation created");
-            }}
-            onDelete={(id) => console.log("Delete conversation:", id)}
+            conversations={sidebarConversations}
+            activeId={activeConversationId || undefined}
+            onSelect={setActiveConversationId}
+            onNew={handleNewConversation}
+            onDelete={(id) => deleteConversation.mutate(id)}
           />
         </div>
       )}
@@ -99,19 +158,38 @@ export default function ChatPage() {
           </div>
         </header>
         <ScrollArea className="flex-1">
-          <div className="max-w-4xl mx-auto p-6">
+          <div className="max-w-4xl mx-auto p-6" ref={scrollRef}>
+            {!activeConversationId && !loadingConversations && (
+              <div className="flex flex-col items-center justify-center h-[60vh] text-center">
+                <h1 className="text-3xl font-bold mb-4">Welcome to annabanAI</h1>
+                <p className="text-muted-foreground mb-6">
+                  Start a new conversation or select one from the sidebar
+                </p>
+                <Button onClick={handleNewConversation} data-testid="button-start-chat">
+                  Start a new conversation
+                </Button>
+              </div>
+            )}
+            {activeConversationId && messages.length === 0 && !loadingMessages && (
+              <div className="flex flex-col items-center justify-center h-[60vh] text-center">
+                <h1 className="text-2xl font-semibold mb-2">How can I help you today?</h1>
+                <p className="text-muted-foreground">
+                  Ask me anything or use the suggestions below
+                </p>
+              </div>
+            )}
             {messages.map((message) => (
               <ChatMessage
                 key={message.id}
                 role={message.role}
                 content={message.content}
-                timestamp={message.timestamp}
+                timestamp={formatTimestamp(message.createdAt)}
               />
             ))}
             {isTyping && <TypingIndicator />}
           </div>
         </ScrollArea>
-        <ChatInput onSend={handleSend} disabled={isTyping} />
+        <ChatInput onSend={handleSend} disabled={isTyping || sendMessage.isPending} />
       </div>
     </div>
   );
