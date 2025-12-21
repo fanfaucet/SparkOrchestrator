@@ -27,6 +27,30 @@ export default function ChatPage() {
     enabled: !!activeConversationId,
   });
 
+  const createConversationAndSendMessage = useMutation({
+    mutationFn: async ({ title, message }: { title: string; message: string }) => {
+      const res = await apiRequest("POST", "/api/conversations", { title });
+      const newConversation = await res.json();
+      const msgRes = await apiRequest("POST", `/api/conversations/${newConversation.id}/messages`, {
+        role: "user",
+        content: message,
+      });
+      return { conversation: newConversation, messageData: await msgRes.json() };
+    },
+    onMutate: () => {
+      setIsTyping(true);
+    },
+    onSuccess: ({ conversation }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations"] });
+      setActiveConversationId(conversation.id);
+      queryClient.invalidateQueries({ queryKey: ["/api/conversations", conversation.id, "messages"] });
+      setIsTyping(false);
+    },
+    onError: () => {
+      setIsTyping(false);
+    },
+  });
+
   const createConversation = useMutation({
     mutationFn: async (title: string) => {
       const res = await apiRequest("POST", "/api/conversations", { title });
@@ -95,7 +119,7 @@ export default function ChatPage() {
 
   const handleSend = (content: string) => {
     if (!activeConversationId) {
-      createConversation.mutate("New Conversation");
+      createConversationAndSendMessage.mutate({ title: content.slice(0, 50), message: content });
       return;
     }
     sendMessage.mutate(content);
